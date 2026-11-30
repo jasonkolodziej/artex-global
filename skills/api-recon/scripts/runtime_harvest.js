@@ -29,10 +29,12 @@
  *   "proxy": "http://127.0.0.1:8080",           // optional; also HTTP_PROXY / HTTPS_PROXY
  *   "waitUntil": "domcontentloaded",            // prefer over networkidle2 for large SPAs
  *   "routeTimeout": 12000,
- *   "waitMs": 1200, "perRouteMs": 900, "headless": true
+ *   "waitMs": 1200, "perRouteMs": 900, "headless": true,
+ *   "insecure": false                          // accept invalid/self-signed TLS certs in the browser.
+ *                                              // Defaults to true only when "proxy" is set (an
+ *                                              // intercepting proxy re-signs TLS with its own CA).
  * }
  */
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 const fs = require('fs');
 const path = require('path');
 
@@ -57,6 +59,9 @@ function loadCfg(p) {
   c.recordWs = c.recordWs !== false;                 // record WebSocket frames + SSE endpoints
   c.respMax = c.respMax || 600;                       // truncation length for captured bodies
   c.proxy = c.proxy || process.env.HTTP_PROXY || process.env.HTTPS_PROXY || '';
+  // Certificate validation stays on unless explicitly disabled, or an intercepting
+  // proxy is in use (it re-signs every TLS connection with its own CA).
+  c.insecure = typeof c.insecure === 'boolean' ? c.insecure : !!c.proxy;
   (c.stubs || []).forEach(s => s._re = new RegExp(s.match));
   return c;
 }
@@ -94,10 +99,15 @@ function neutralize(txt, n) {
     process.env.HTTP_PROXY = cfg.proxy;
     process.env.HTTPS_PROXY = cfg.proxy;
   }
-  const launchArgs = ['--no-sandbox', '--disable-dev-shm-usage', '--ignore-certificate-errors'];
+  const launchArgs = ['--no-sandbox', '--disable-dev-shm-usage'];
+  if (cfg.insecure) {
+    console.log('[!] TLS certificate validation disabled for the browser (config.insecure / proxy)');
+    launchArgs.push('--ignore-certificate-errors');
+  }
   if (cfg.proxy) launchArgs.push(`--proxy-server=${cfg.proxy}`);
   const browser = await puppeteer.launch({
-    executablePath: cfg.chromium, headless: cfg.headless ? 'new' : false,
+    executablePath: cfg.chromium, headless: cfg.headless,
+    acceptInsecureCerts: cfg.insecure,
     args: launchArgs
   });
   const page = await browser.newPage();

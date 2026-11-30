@@ -149,6 +149,12 @@ func (s *Server) syncSSDatasource(w http.ResponseWriter, r *http.Request) {
 	_ = decode(r, &body) // empty body = just create the placeholder
 	body.URL = strings.TrimSpace(body.URL)
 	body.APIKey = strings.TrimSpace(body.APIKey)
+	if body.URL != "" {
+		if _, err := validateOutboundURL(body.URL); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
 
 	m, err := s.findMCPByName(scopeSentryMCPName)
 	if err != nil {

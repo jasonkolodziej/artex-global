@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"mime"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strconv"
 	"strings"
@@ -46,13 +47,53 @@ func (emailChannel) Validate(cfg map[string]any) error {
 	if port <= 0 || port > 65535 {
 		return errors.New("SMTP 포트가 올바르지 않습니다 (1-65535 범위여야 합니다)")
 	}
-	if cfgString(cfg, "from") == "" {
+	from := cfgString(cfg, "from")
+	if from == "" {
 		return errors.New("발신자 주소가 없습니다")
 	}
-	if len(cfgStrings(cfg, "to")) == 0 {
+	to := cfgStrings(cfg, "to")
+	if len(to) == 0 {
 		return errors.New("수신자 주소가 최소 하나 필요합니다")
 	}
+	if err := checkEmailAddress(from); err != nil {
+		return fmt.Errorf("발신자 주소가 올바르지 않습니다: %w", err)
+	}
+	for _, rcpt := range to {
+		if err := checkEmailAddress(rcpt); err != nil {
+			return fmt.Errorf("수신자 주소가 올바르지 않습니다: %w", err)
+		}
+	}
 	return nil
+}
+
+// checkEmailAddress rejects anything that could break out of a header line
+// (CR/LF and other control characters) and anything that is not a single
+// RFC 5322 address. Addresses go verbatim into the From/To headers, so an
+// embedded "\r\nBcc: ..." would otherwise inject extra headers.
+func checkEmailAddress(addr string) error {
+	if strings.IndexFunc(addr, isHeaderUnsafe) >= 0 {
+		return errors.New("제어 문자(CR/LF 등)를 포함할 수 없습니다")
+	}
+	if _, err := mail.ParseAddress(addr); err != nil {
+		return fmt.Errorf("%q: %w", addr, err)
+	}
+	return nil
+}
+
+// isHeaderUnsafe reports control characters that must never appear in a header
+// value (TAB is allowed: it is legal folding whitespace).
+func isHeaderUnsafe(r rune) bool {
+	return r != '\t' && (r < 0x20 || r == 0x7f)
+}
+
+// headerSafeText replaces header-unsafe characters with spaces.
+func headerSafeText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if isHeaderUnsafe(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (int, error) {
@@ -194,11 +235,22 @@ func smtpReplyCode(text string) int {
 // 正文（尤其汇总邮件）很容易出现超长行；二是 base64 天然不会出现以 "." 开头
 // 的行，省去 SMTP 点号转义的麻烦。
 func buildEmailMessage(from string, to []string, m Message) (string, error) {
+	// Header values are written verbatim below: refuse anything that could
+	// terminate the header line and inject new headers (CWE-93).
+	if err := checkEmailAddress(from); err != nil {
+		return "", fmt.Errorf("발신자 주소가 올바르지 않습니다: %w", err)
+	}
+	for _, rcpt := range to {
+		if err := checkEmailAddress(rcpt); err != nil {
+			return "", fmt.Errorf("수신자 주소가 올바르지 않습니다: %w", err)
+		}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", from)
 	fmt.Fprintf(&b, "To: %s\r\n", strings.Join(to, ", "))
 	// 中文主题必须做 RFC 2047 编码，否则会被客户端显示成乱码。
-	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", htmlTitle(m)))
+	// mime.QEncoding leaves pure-ASCII text unencoded, so strip CR/LF first.
+	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", headerSafeText(htmlTitle(m))))
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: text/html; charset=\"UTF-8\"\r\n")
 	b.WriteString("Content-Transfer-Encoding: base64\r\n")

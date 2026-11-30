@@ -406,7 +406,9 @@ func clientKey(r *http.Request) string {
 
 func clientLogID(r *http.Request) string {
 	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		return r.RemoteAddr + " (X-Forwarded-For: " + xff + ")"
+		// X-Forwarded-For is client-controlled: neutralise CR/LF and other
+		// control characters so it cannot forge extra log lines.
+		return r.RemoteAddr + " (X-Forwarded-For: " + sanitizeLogValue(xff) + ")"
 	}
 	return r.RemoteAddr
 }

@@ -23,6 +23,14 @@ cd "$(dirname "$0")" || exit 1
 BIN=./artex
 [ -x "$BIN" ] || { echo "[artex] 실행 파일을 찾을 수 없습니다: $BIN" >&2; exit 1; }
 
+# Docker 이미지는 비 root 계정(artex, UID 10001)으로 실행된다. 이전 이미지(root 실행)가 만든
+# 바인드 마운트 data/ 는 root 소유라 쓸 수 없으므로, 조용히 실패하는 대신 고치는 방법을 알려 준다.
+if [ -d ./data ] && [ ! -w ./data ]; then
+	echo "[artex] data/ 디렉터리에 쓸 수 없습니다 (현재 UID $(id -u))." >&2
+	echo "[artex] 호스트에서 소유자를 바꾸세요: sudo chown -R $(id -u):$(id -g) ./data ./skills" >&2
+	exit 1
+fi
+
 RESTART_CODE=75
 MAX_DELAY=60
 
