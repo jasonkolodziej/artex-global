@@ -45,13 +45,16 @@ install_docker(){
   else
     info "이미 있는 .env 파일을 그대로 사용합니다"
   fi
-  # 이미지는 비 root 계정(UID/GID 10001)으로 실행되므로, 바인드 마운트할 data/ 를 그 UID 소유로 준비한다.
-  # (없는 디렉터리를 Docker 가 대신 만들면 root 소유가 되어 컨테이너가 쓸 수 없다.)
-  mkdir -p data
-  if [ "$(stat -c %u data 2>/dev/null || stat -f %u data)" != "10001" ]; then
-    chown -R 10001:10001 data 2>/dev/null || sudo chown -R 10001:10001 data \
-      || warn "data/ 소유자를 10001 로 바꾸지 못했습니다. 직접 실행하세요: sudo chown -R 10001:10001 data"
-  fi
+  # 이미지는 비 root 계정(UID/GID 10001)으로 실행되므로, 바인드 마운트할 data/ · skills/ 를 그 UID 소유로 준비한다.
+  # (없는 디렉터리를 Docker 가 대신 만들면 root 소유가 되어 컨테이너가 쓸 수 없다. skills/ 는 바인드 마운트가
+  #  이미지 안의 chown 을 가리므로, 스킬 업로드·수정과 recon 의존성 설치를 위해 함께 바꿔야 한다.)
+  mkdir -p data skills
+  for d in data skills; do
+    if [ "$(stat -c %u "$d" 2>/dev/null || stat -f %u "$d")" != "10001" ]; then
+      chown -R 10001:10001 "$d" 2>/dev/null || sudo chown -R 10001:10001 "$d" \
+        || warn "$d/ 소유자를 10001 로 바꾸지 못했습니다. 직접 실행하세요: sudo chown -R 10001:10001 $d"
+    fi
+  done
   info "이미지를 받아 기동합니다…"
   docker compose pull || true
   if ! docker compose up -d; then

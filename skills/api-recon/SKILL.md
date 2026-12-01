@@ -301,7 +301,7 @@ cd recon && npm install
 node runtime_harvest.js config.json
 ```
 
-浏览器默认校验 TLS 证书；配置了 `proxy`（拦截代理会重签证书）时自动放宽，自签名目标可在 `config.json` 设 `"insecure": true`。
+浏览器默认校验 TLS 证书；配置了 `proxy`（拦截代理会重签证书）时自动放宽，自签名目标可在 `config.json` 设 `"insecure": true`（同样作用于 Node 端转发的 API 请求，仅限该请求，不影响进程全局）。
 
 ### 3b — coverage 动态枚举（必做）
 

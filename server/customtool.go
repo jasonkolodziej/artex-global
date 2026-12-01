@@ -460,7 +460,13 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 		req.Header.Set(k, renderTemplate(v, params, identity))
 	}
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000), CheckRedirect: sameHostRedirectsOnly}
-	if tr := s.httpProxyTransport(spec); tr != nil {
+	tr, err := s.httpProxyTransport(spec)
+	if err != nil {
+		// An explicitly configured proxy that fails validation must not silently
+		// degrade to a direct connection: fail the call instead.
+		return actool.Errorf("代理配置无效: " + err.Error()), nil
+	}
+	if tr != nil {
 		client.Transport = tr
 	}
 	resp, err := client.Do(req)
@@ -475,22 +481,26 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 }
 
 // httpProxyTransport builds a Transport for the http tool's proxy config, or nil
-// (direct). use_recording_proxy routes through the recording proxy + trusts its CA.
-func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
+// (direct) when no proxy is configured. use_recording_proxy routes through the
+// recording proxy + trusts its CA. A configured but invalid proxy is an error,
+// never a silent fallback to a direct connection.
+func (s *Server) httpProxyTransport(spec httpExec) (*http.Transport, error) {
 	proxyStr := strings.TrimSpace(spec.Proxy)
 	var caFile string
 	if spec.UseRecordingProxy {
-		if addr := s.m.ProxyAddr(); addr != "" {
-			proxyStr = "http://" + addr
-			caFile = s.m.ProxyCACert()
+		addr := s.m.ProxyAddr()
+		if addr == "" {
+			return nil, fmt.Errorf("use_recording_proxy is set but the recording proxy is not running")
 		}
+		proxyStr = "http://" + addr
+		caFile = s.m.ProxyCACert()
 	}
 	if proxyStr == "" {
-		return nil
+		return nil, nil
 	}
 	pu, err := traffic.ValidateProxyURL(proxyStr)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
 	if caFile != "" {
@@ -501,7 +511,7 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 			}
 		}
 	}
-	return tr
+	return tr, nil
 }
 
 // checkRenderedToolURL validates the URL an http tool is about to request.

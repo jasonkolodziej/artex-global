@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isUsableToken } from "./proxy";
+import { isUsableToken } from "./token";
 
 const b64url = (o: object) => btoa(JSON.stringify(o)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const jwt = (payload: object, header: object = { alg: "HS256", typ: "JWT" }) =>

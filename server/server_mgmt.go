@@ -126,7 +126,7 @@ const (
 	errMgmtNoModelList   = "모델 목록을 가져오지 못했습니다"
 	errMgmtBaseURLBad    = "Base URL 이 올바르지 않습니다: " // 뒤에 사유
 	errMgmtProxyBad      = "프록시 주소가 올바르지 않습니다: "    // 뒤에 사유
-	errMgmtStoredKeyHost = "저장된 API Key 는 해당 설정의 Base URL 로만 보낼 수 있습니다. Base URL 을 바꿨다면 API Key 를 다시 입력하세요"
+	errMgmtStoredKeyHost = "저장된 API Key 는 해당 설정의 형식·Base URL·프록시로만 보낼 수 있습니다. 이를 바꿨다면 API Key 를 다시 입력하세요"
 
 	// 프롬프트 템플릿 편집기 (validateTemplate)
 	errMgmtTmplSyntax  = "템플릿 문법 오류: " // 뒤에 err.Error()
@@ -2071,12 +2071,21 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			// A stored key may only be sent to the endpoint it was saved for;
 			// otherwise any caller could point base_url at a host they control
 			// and receive the saved secret in the request headers.
+			// The same holds for the provider format (an empty base URL resolves to
+			// that format's default host) and the outbound proxy (an HTTP proxy
+			// sees the request headers): both must be the saved ones.
 			stored := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
-			if baseURL != "" && !strings.EqualFold(baseURL, stored) {
+			storedFormat := strings.TrimSpace(p.Format)
+			storedProxy := strings.TrimSpace(p.Proxy)
+			if (baseURL != "" && !strings.EqualFold(baseURL, stored)) ||
+				(provider != "" && !strings.EqualFold(provider, storedFormat)) ||
+				(strings.TrimSpace(req.Proxy) != "" && strings.TrimSpace(req.Proxy) != storedProxy) {
 				writeJSON(w, 200, map[string]any{"ok": false, "error": errMgmtStoredKeyHost})
 				return
 			}
 			baseURL = stored
+			provider = storedFormat
+			req.Proxy = storedProxy
 			apiKey = p.APIKey
 		}
 	}

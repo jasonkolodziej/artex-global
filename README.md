@@ -96,7 +96,7 @@ The original (Chinese UI) screens are available in [`README.zh.md`](README.zh.md
 git clone https://github.com/jiwoochris/artex-global.git
 cd artex-global
 cp .env.example .env          # set POSTGRES_PASSWORD; ANTHROPIC_API_KEY is optional
-mkdir -p data && sudo chown -R 10001:10001 data   # the container runs as non-root UID 10001
+mkdir -p data && sudo chown -R 10001:10001 data skills   # the container runs as non-root UID 10001; both are bind-mounted
 docker compose up -d          # brings up the artex image + postgres together
 # → open http://localhost:8787 (on first visit, set the admin password at /setup)
 #   /setup asks for the setup token printed in the startup log: docker compose logs artex | grep -F '[auth]'
@@ -104,7 +104,7 @@ docker compose up -d          # brings up the artex image + postgres together
 
 The image bundles common tools (ripgrep, curl, vim, npm, nmap, and more), and when brought up with compose, `./skills` and `./data` are bind-mounted to the host and survive container recreation.
 
-> **Non-root container (upgrading from an older image).** The image runs as the unprivileged user `artex` (UID/GID `10001`) and defines a `HEALTHCHECK` against `/api/health`. A `./data` directory created by an earlier, root-run image is owned by root and is not writable any more; the container exits with a hint at startup. Fix it once on the host with `sudo chown -R 10001:10001 data` (add `skills` too if you install skills from the UI). `nmap` keeps SYN/OS scans through the `NET_RAW` file capability, which Docker grants by default; if you run with `--cap-drop ALL`, add `--cap-add NET_RAW` back.
+> **Non-root container (upgrading from an older image).** The image runs as the unprivileged user `artex` (UID/GID `10001`) and defines a `HEALTHCHECK` against `/api/health`. A `./data` directory created by an earlier, root-run image is owned by root and is not writable any more; the container exits with a hint at startup. Fix it once on the host with `sudo chown -R 10001:10001 data skills` — `./skills` is bind-mounted over the image's copy, so it must be writable too for skill uploads/edits and recon dependency installs. `nmap` keeps SYN/OS scans through the `NET_RAW` file capability, which Docker grants by default; if you run with `--cap-drop ALL`, add `--cap-add NET_RAW` back.
 
 ### Other installation methods
 

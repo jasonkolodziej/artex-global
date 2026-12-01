@@ -61,3 +61,20 @@ func TestSanitizeLogValue(t *testing.T) {
 		t.Fatalf("control characters survived: %q", got)
 	}
 }
+
+// An explicitly configured proxy that fails validation must be an error, never
+// a silent fallback to a direct connection.
+func TestHTTPProxyTransportInvalidProxyFails(t *testing.T) {
+	s := &Server{}
+	if tr, err := s.httpProxyTransport(httpExec{}); err != nil || tr != nil {
+		t.Fatalf("no proxy: want (nil, nil), got (%v, %v)", tr, err)
+	}
+	for _, p := range []string{"ftp://proxy:21", "proxy:8080", "http://"} {
+		if tr, err := s.httpProxyTransport(httpExec{Proxy: p}); err == nil || tr != nil {
+			t.Fatalf("proxy %q: want error, got (%v, %v)", p, tr, err)
+		}
+	}
+	if tr, err := s.httpProxyTransport(httpExec{Proxy: "http://127.0.0.1:8080"}); err != nil || tr == nil {
+		t.Fatalf("valid proxy: want transport, got (%v, %v)", tr, err)
+	}
+}
