@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -110,5 +111,13 @@ WHERE a.key = 'planner'`).Scan(&plannerVars); err != nil {
 	}
 	if agents != wantAgents {
 		t.Fatalf("after re-open want %d agents, got %d", wantAgents, agents)
+	}
+}
+
+func TestCreateDatabaseIdentifierIsQuoted(t *testing.T) {
+	got := `CREATE DATABASE ` + pgx.Identifier{`x"; DROP DATABASE postgres; --`}.Sanitize()
+	want := `CREATE DATABASE "x""; DROP DATABASE postgres; --"`
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -25,6 +24,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 )
@@ -124,6 +124,9 @@ const (
 	errMgmtAPIReturned   = "API 가 %d 를 반환했습니다: %s" // fmt.Sprintf
 	errMgmtParseRespFail = "응답을 해석하지 못했습니다: "      // 뒤에 err.Error()
 	errMgmtNoModelList   = "모델 목록을 가져오지 못했습니다"
+	errMgmtBaseURLBad    = "Base URL 이 올바르지 않습니다: " // 뒤에 사유
+	errMgmtProxyBad      = "프록시 주소가 올바르지 않습니다: "    // 뒤에 사유
+	errMgmtStoredKeyHost = "저장된 API Key 는 해당 설정의 형식·Base URL·프록시로만 보낼 수 있습니다. 이를 바꿨다면 API Key 를 다시 입력하세요"
 
 	// 프롬프트 템플릿 편집기 (validateTemplate)
 	errMgmtTmplSyntax  = "템플릿 문법 오류: " // 뒤에 err.Error()
@@ -2058,10 +2061,31 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	provider := strings.TrimSpace(req.Provider)
+
 	// Resolve API key: form input > profile stored key.
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" && req.ProfileID != nil {
 		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
+			// A stored key may only be sent to the endpoint it was saved for;
+			// otherwise any caller could point base_url at a host they control
+			// and receive the saved secret in the request headers.
+			// The same holds for the provider format (an empty base URL resolves to
+			// that format's default host) and the outbound proxy (an HTTP proxy
+			// sees the request headers): both must be the saved ones.
+			stored := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+			storedFormat := strings.TrimSpace(p.Format)
+			storedProxy := strings.TrimSpace(p.Proxy)
+			if (baseURL != "" && !strings.EqualFold(baseURL, stored)) ||
+				(provider != "" && !strings.EqualFold(provider, storedFormat)) ||
+				(strings.TrimSpace(req.Proxy) != "" && strings.TrimSpace(req.Proxy) != storedProxy) {
+				writeJSON(w, 200, map[string]any{"ok": false, "error": errMgmtStoredKeyHost})
+				return
+			}
+			baseURL = stored
+			provider = storedFormat
+			req.Proxy = storedProxy
 			apiKey = p.APIKey
 		}
 	}
@@ -2069,9 +2093,12 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": errMgmtNoAPIKey})
 		return
 	}
-
-	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
-	provider := strings.TrimSpace(req.Provider)
+	if baseURL != "" {
+		if _, err := validateOutboundURL(baseURL); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": errMgmtBaseURLBad + err.Error()})
+			return
+		}
+	}
 
 	// Candidate endpoints to try in order. Some Anthropic-compatible providers
 	// (e.g. DeepSeek) implement /v1/messages under an /anthropic path but expose
@@ -2122,11 +2149,14 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	// Build HTTP client with optional proxy.
 	transport := &http.Transport{}
 	if p := strings.TrimSpace(req.Proxy); p != "" {
-		if pu, err := url.Parse(p); err == nil {
-			transport.Proxy = http.ProxyURL(pu)
+		pu, err := traffic.ValidateProxyURL(p)
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": errMgmtProxyBad + err.Error()})
+			return
 		}
+		transport.Proxy = http.ProxyURL(pu)
 	}
-	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: sameHostRedirectsOnly}
 
 	// Try each candidate; return the first that yields a non-empty model list.
 	var lastErr string

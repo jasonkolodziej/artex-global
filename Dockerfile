@@ -12,12 +12,18 @@
 #   docker build -t artex:local .
 FROM python:3.12-slim-bookworm
 ARG TARGETARCH
+# 컨테이너는 root 가 아닌 전용 계정(artex, 기본 UID/GID 10001)으로 실행한다.
+# 바인드 마운트한 data/ · skills/ 는 이 UID 가 쓸 수 있어야 한다(README 의 업그레이드 안내 참조).
+ARG ARTEX_UID=10001
+ARG ARTEX_GID=10001
+# Playwright 브라우저를 root 홈(~/.cache)이 아닌 공용 경로에 설치해 비 root 계정도 쓸 수 있게 한다.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 # 상용 도구: ripgrep / curl / vim 에 더해 recon 에 자주 쓰는 도구 묶음(필요에 따라 추가·삭제).
-# Node 는 NodeSource 에서 20.x 를 설치한다: bookworm 기본 apt nodejs 는 18 이고, Playwright 는 >=20 을 요구한다.
+# Node 는 NodeSource 에서 22.x 를 설치한다: bookworm 기본 apt nodejs 는 18 이고, api-recon 의 puppeteer-core 는 >=22.12 를 요구한다.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip \
-      dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+      dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap libcap2-bin \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
 # Playwright MCP 와 CLI 를 전역으로 미리 설치한다(런타임에 npx 로 네트워크 다운로드하지 않도록).
@@ -29,6 +35,13 @@ RUN npm install -g @playwright/mcp@latest @playwright/cli@latest playwright@late
     && playwright-cli --help \
     && playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
+# 비 root 로도 nmap SYN 스캔·OS 탐지가 되도록 raw 소켓 권한(NET_RAW, Docker 기본 허용 capability)만
+# 파일 capability 로 부여한다. NMAP_PRIVILEGED=1 은 nmap 이 그 권한을 쓰도록 알려 준다.
+RUN setcap cap_net_raw+eip "$(readlink -f /usr/bin/nmap)" \
+    && groupadd --system --gid "${ARTEX_GID}" artex \
+    && useradd --system --uid "${ARTEX_UID}" --gid artex --home-dir /home/artex --create-home \
+         --shell /usr/sbin/nologin artex
+ENV NMAP_PRIVILEGED=1
 WORKDIR /app
 # 미리 컴파일한 해당 아키텍처 바이너리(dist/amd64/artex 또는 dist/arm64/artex)
 COPY dist/${TARGETARCH}/artex /app/artex
@@ -38,8 +51,14 @@ COPY dist/${TARGETARCH}/artex /app/artex
 COPY start.sh /app/start.sh
 RUN chmod +x /app/artex /app/start.sh
 COPY skills/ /app/skills/
-# data/(SQLite + jwt.key) 영속화 지점
+# data/(SQLite + jwt.key) 영속화 지점. /app 전체를 artex 소유로 두는 이유: 원클릭 업데이트가
+# /app/artex 바이너리를 교체하고, 스킬 설치가 /app/skills 에 쓴다.
+RUN mkdir -p /app/data && chown -R artex:artex /app
 VOLUME ["/app/data"]
 EXPOSE 8787 8788
+USER artex
+# /api/health 는 인증 없이 응답하는 경량 엔드포인트다. 첫 기동(DB 연결·마이그레이션)을 위해 start-period 를 둔다.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8787/api/health >/dev/null || exit 1
 ENTRYPOINT ["/app/start.sh"]
 CMD ["-addr", ":8787", "-proxy", ":8788"]

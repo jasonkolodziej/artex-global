@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -442,6 +443,9 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	if strings.TrimSpace(rawURL) == "" {
 		return actool.Errorf("http url 为空"), nil
 	}
+	if err := checkRenderedToolURL(spec.URL, rawURL); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	var bodyReader io.Reader
 	if spec.Body != "" {
 		bodyReader = strings.NewReader(renderTemplate(spec.Body, params, identity))
@@ -455,8 +459,14 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	for k, v := range spec.Headers {
 		req.Header.Set(k, renderTemplate(v, params, identity))
 	}
-	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
-	if tr := s.httpProxyTransport(spec); tr != nil {
+	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000), CheckRedirect: sameHostRedirectsOnly}
+	tr, err := s.httpProxyTransport(spec)
+	if err != nil {
+		// An explicitly configured proxy that fails validation must not silently
+		// degrade to a direct connection: fail the call instead.
+		return actool.Errorf("代理配置无效: " + err.Error()), nil
+	}
+	if tr != nil {
 		client.Transport = tr
 	}
 	resp, err := client.Do(req)
@@ -471,22 +481,26 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 }
 
 // httpProxyTransport builds a Transport for the http tool's proxy config, or nil
-// (direct). use_recording_proxy routes through the recording proxy + trusts its CA.
-func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
+// (direct) when no proxy is configured. use_recording_proxy routes through the
+// recording proxy + trusts its CA. A configured but invalid proxy is an error,
+// never a silent fallback to a direct connection.
+func (s *Server) httpProxyTransport(spec httpExec) (*http.Transport, error) {
 	proxyStr := strings.TrimSpace(spec.Proxy)
 	var caFile string
 	if spec.UseRecordingProxy {
-		if addr := s.m.ProxyAddr(); addr != "" {
-			proxyStr = "http://" + addr
-			caFile = s.m.ProxyCACert()
+		addr := s.m.ProxyAddr()
+		if addr == "" {
+			return nil, fmt.Errorf("use_recording_proxy is set but the recording proxy is not running")
 		}
+		proxyStr = "http://" + addr
+		caFile = s.m.ProxyCACert()
 	}
 	if proxyStr == "" {
-		return nil
+		return nil, nil
 	}
-	pu, err := url.Parse(proxyStr)
+	pu, err := traffic.ValidateProxyURL(proxyStr)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
 	if caFile != "" {
@@ -497,7 +511,28 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 			}
 		}
 	}
-	return tr
+	return tr, nil
+}
+
+// checkRenderedToolURL validates the URL an http tool is about to request.
+// The rendered URL must be plain http(s). When the tool definition fixes the
+// scheme and host (no {param} placeholder in them), parameter values — which
+// come from the model and therefore from whatever content it has read — must
+// not be able to change them, e.g. via "@evil.host/" or "#" injected into the
+// path.
+func checkRenderedToolURL(tmpl, rendered string) error {
+	u, err := validateOutboundURL(rendered)
+	if err != nil {
+		return err
+	}
+	t, err := url.Parse(strings.TrimSpace(tmpl))
+	if err != nil || strings.ContainsAny(t.Scheme+t.Host, "{}") || t.Host == "" {
+		return nil // host is parameterised by design (or template unparsable): scheme check only
+	}
+	if !strings.EqualFold(t.Scheme, u.Scheme) || !strings.EqualFold(t.Host, u.Host) {
+		return fmt.Errorf("parameters may not change the tool's target host (%s → %s)", t.Host, u.Host)
+	}
+	return nil
 }
 
 // ---------- helpers ----------

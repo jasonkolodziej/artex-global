@@ -103,7 +103,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	}
 	hc := &http.Client{Timeout: 120 * time.Second}
 	if insecure {
-		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+		hc.Transport = insecureTransport()
 	}
 	c := &Client{
 		server:   server,
@@ -128,7 +128,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	}
 	hc := &http.Client{} // the SSE stream is intentionally long-lived.
 	if insecure {
-		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+		hc.Transport = insecureTransport()
 	}
 	streamCtx, cancel := context.WithCancel(context.Background())
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
@@ -575,4 +575,19 @@ func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
 func readSnippet(r io.Reader) string {
 	b, _ := io.ReadAll(io.LimitReader(r, 2048))
 	return strings.TrimSpace(string(b))
+}
+
+// insecureTransport is used only when the operator explicitly enables the
+// per-server "insecure" option (self-signed certificates on an in-lab MCP
+// server). It skips certificate verification for that server alone; every other
+// setting is inherited from http.DefaultTransport (environment proxy, dial and
+// handshake timeouts), and TLS < 1.2 is refused so the opt-out cannot also
+// downgrade the protocol.
+func insecureTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{
+		InsecureSkipVerify: true, //nolint:gosec // G402: explicit per-server opt-in, see doc comment.
+		MinVersion:         tls.VersionTLS12,
+	}
+	return tr
 }

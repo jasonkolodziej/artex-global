@@ -93,7 +93,13 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 // self-signed — this is a pentest probe).
 func buildClient(proxy func() string) *http.Client {
 	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+		// Certificate verification is deliberately off: every request goes
+		// through the recording MITM proxy (which re-signs with its own CA), and
+		// the probe targets are pentest scope hosts that commonly present
+		// self-signed or expired certificates. Nothing sensitive is sent — the
+		// client carries no credentials and only reads banners/titles — so an
+		// interposed certificate cannot leak secrets, only skew a fingerprint.
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // G402: accepted risk, see above.
 		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: httpTimeout,
 	}

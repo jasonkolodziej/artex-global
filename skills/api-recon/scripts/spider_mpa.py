@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "k=v; k2=v2"] [--max 200] [--depth 4]
+spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "k=v; k2=v2"] [--max 200] [--depth 4] [--insecure]
 
 参考模板 — 非通用成品。执行前须按目标调整 --exclude、cookie、depth/max 等同域策略。
 
@@ -13,21 +13,54 @@ the same origin and extracts:
   - api_inline.txt : url-ish strings found in inline <script> / onclick (fetch/ajax)
 
 Stdlib only. Same-origin, bounded, polite. Provide --cookie for an authed crawl.
+Only http(s) URLs are fetched, redirects that leave the target origin are not
+followed, and TLS certificates are verified unless --insecure is given.
 """
 import sys, os, re, ssl, argparse, urllib.request, urllib.parse, time
 from html.parser import HTMLParser
 from collections import deque
 
-CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
+CTX = ssl.create_default_context()
+ALLOWED_SCHEMES = ("http", "https")
 UA = "Mozilla/5.0 (spa-api-recon spider)"
 SKIP_EXT = re.compile(r'\.(css|png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|zip|mp4|webp|js)(\?|$)', re.I)
 API_HINT = re.compile(r'/(?:api|rest|service|ajax|action|do|rpc|graphql|v\d|admin|backend)\b', re.I)
 
+def origin_of(url):
+    u = urllib.parse.urlparse(url)
+    return "{0}://{1}".format(u.scheme.lower(), u.netloc.lower())
+
+class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects that leave the target origin (or switch to a non-http scheme)."""
+    def __init__(self, origin):
+        super().__init__(); self.origin = origin
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        newurl = urllib.parse.urljoin(req.full_url, newurl)
+        if urllib.parse.urlparse(newurl).scheme.lower() not in ALLOWED_SCHEMES or origin_of(newurl) != self.origin:
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+OPENER = None
+
+def build_opener(origin):
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=CTX), SameOriginRedirect(origin))
+
+def validate_base(raw):
+    """Normalise the CLI target and reject anything that is not a plain http(s) URL."""
+    base = raw if re.match(r'^[A-Za-z][A-Za-z0-9+.-]*://', raw) else "https://" + raw
+    u = urllib.parse.urlparse(base)
+    if u.scheme.lower() not in ALLOWED_SCHEMES or not u.hostname:
+        raise SystemExit(f"[!] unsupported target URL (http/https only): {raw!r}")
+    return base
+
 def fetch(url, cookie):
+    if urllib.parse.urlparse(url).scheme.lower() not in ALLOWED_SCHEMES:
+        return "", ""
     h = {"User-Agent": UA}
     if cookie: h["Cookie"] = cookie
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=h), context=CTX, timeout=20) as r:
+        with OPENER.open(urllib.request.Request(url, headers=h), timeout=20) as r:
             ct = r.headers.get("Content-Type", "")
             if "html" not in ct and "xml" not in ct: return "", ct
             return r.read().decode("utf-8", "ignore"), ct
@@ -70,10 +103,17 @@ def main():
     ap.add_argument("--cookie", default=""); ap.add_argument("--max", type=int, default=200)
     ap.add_argument("--depth", type=int, default=4); ap.add_argument("--delay", type=float, default=0.1)
     ap.add_argument("--include", default=""); ap.add_argument("--exclude", default="logout|signout|delete|remove|destroy")
+    ap.add_argument("--insecure", action="store_true",
+                    help="skip TLS certificate verification (self-signed targets / intercepting proxy)")
     args = ap.parse_args()
-    base = args.base if args.base.startswith("http") else "https://" + args.base
+    base = validate_base(args.base)
+    if args.insecure:
+        CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
+        print("[!] --insecure: TLS certificate verification disabled")
     os.makedirs(args.outdir, exist_ok=True)
-    origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlparse(base))
+    origin = origin_of(base)
+    global OPENER
+    OPENER = build_opener(origin)
     inc = re.compile(args.include) if args.include else None
     exc = re.compile(args.exclude, re.I) if args.exclude else None
 
@@ -98,7 +138,7 @@ def main():
             for href in p.links:
                 if href.startswith(("mailto:", "tel:", "javascript:", "#")): continue
                 nxt = urllib.parse.urljoin(url, href).split("#")[0]
-                if not nxt.startswith(origin): continue
+                if origin_of(nxt) != origin: continue
                 if SKIP_EXT.search(nxt): continue
                 if exc and exc.search(nxt): continue
                 if inc and not inc.search(nxt): continue

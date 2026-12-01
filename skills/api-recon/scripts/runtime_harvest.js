@@ -29,12 +29,41 @@
  *   "proxy": "http://127.0.0.1:8080",           // optional; also HTTP_PROXY / HTTPS_PROXY
  *   "waitUntil": "domcontentloaded",            // prefer over networkidle2 for large SPAs
  *   "routeTimeout": 12000,
- *   "waitMs": 1200, "perRouteMs": 900, "headless": true
+ *   "waitMs": 1200, "perRouteMs": 900, "headless": true,
+ *   "insecure": false                          // accept invalid/self-signed TLS certs in the browser
+ *                                              // and for the Node-side API forwarding requests.
+ *                                              // Defaults to true only when "proxy" is set (an
+ *                                              // intercepting proxy re-signs TLS with its own CA).
  * }
  */
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 const fs = require('fs');
 const path = require('path');
+const https = require('https');
+
+// Forward an intercepted API request from Node. Certificate verification stays on
+// (global fetch) by default; only when config.insecure is set does it use a
+// request-scoped agent that skips verification — never a process-wide override.
+const insecureAgent = new https.Agent({ rejectUnauthorized: false, minVersion: 'TLSv1.2' });
+async function forwardRequest(u, { method, headers, body }, insecure) {
+  if (!insecure || !u.startsWith('https:')) {
+    const r = await fetch(u, { method, headers, body });
+    return { text: await r.text(), contentType: r.headers.get('content-type') || '' };
+  }
+  const h = Object.assign({}, headers);
+  delete h['accept-encoding']; // raw https.request does not decompress
+  return new Promise((resolve, reject) => {
+    const r = https.request(u, { method, headers: h, agent: insecureAgent }, res => {
+      const chunks = [];
+      res.on('data', d => chunks.push(d));
+      res.on('end', () => resolve({ text: Buffer.concat(chunks).toString('utf8'), contentType: res.headers['content-type'] || '' }));
+      res.on('error', reject);
+    });
+    r.on('error', reject);
+    r.setTimeout(30000, () => r.destroy(new Error('forward timeout')));
+    if (body !== undefined && body !== null) r.write(body);
+    r.end();
+  });
+}
 
 let puppeteer;
 try { puppeteer = require('puppeteer-core'); }
@@ -57,6 +86,9 @@ function loadCfg(p) {
   c.recordWs = c.recordWs !== false;                 // record WebSocket frames + SSE endpoints
   c.respMax = c.respMax || 600;                       // truncation length for captured bodies
   c.proxy = c.proxy || process.env.HTTP_PROXY || process.env.HTTPS_PROXY || '';
+  // Certificate validation stays on unless explicitly disabled, or an intercepting
+  // proxy is in use (it re-signs every TLS connection with its own CA).
+  c.insecure = typeof c.insecure === 'boolean' ? c.insecure : !!c.proxy;
   (c.stubs || []).forEach(s => s._re = new RegExp(s.match));
   return c;
 }
@@ -94,10 +126,15 @@ function neutralize(txt, n) {
     process.env.HTTP_PROXY = cfg.proxy;
     process.env.HTTPS_PROXY = cfg.proxy;
   }
-  const launchArgs = ['--no-sandbox', '--disable-dev-shm-usage', '--ignore-certificate-errors'];
+  const launchArgs = ['--no-sandbox', '--disable-dev-shm-usage'];
+  if (cfg.insecure) {
+    console.log('[!] TLS certificate validation disabled for the browser (config.insecure / proxy)');
+    launchArgs.push('--ignore-certificate-errors');
+  }
   if (cfg.proxy) launchArgs.push(`--proxy-server=${cfg.proxy}`);
   const browser = await puppeteer.launch({
-    executablePath: cfg.chromium, headless: cfg.headless ? 'new' : false,
+    executablePath: cfg.chromium, headless: cfg.headless,
+    acceptInsecureCerts: cfg.insecure,
     args: launchArgs
   });
   const page = await browser.newPage();
@@ -169,9 +206,9 @@ function neutralize(txt, n) {
     try {
       const headers = Object.assign({}, req.headers());
       if (cfg.cookies) headers.cookie = cfg.cookies.map(c => `${c.name}=${cookieValue(c.value)}`).join('; ');
-      const r = await fetch(u, { method: m, headers, body: (m !== 'GET' && m !== 'HEAD') ? req.postData() : undefined });
-      const t = await r.text();
-      if (cfg.captureResponses) { entry.resp = t.slice(0, cfg.respMax); entry.ct = r.headers.get('content-type') || ''; }
+      const r = await forwardRequest(u, { method: m, headers, body: (m !== 'GET' && m !== 'HEAD') ? req.postData() : undefined }, cfg.insecure);
+      const t = r.text;
+      if (cfg.captureResponses) { entry.resp = t.slice(0, cfg.respMax); entry.ct = r.contentType; }
       req.respond({ status: 200, contentType: 'application/json', body: neutralize(t, cfg.neutralize) });
     } catch (e) {
       req.respond({ status: 200, contentType: 'application/json', body: '{"response_code":0,"code":0,"data":{}}' });

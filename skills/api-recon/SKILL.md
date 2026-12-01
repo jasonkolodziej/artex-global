@@ -148,10 +148,11 @@ Phase 0 分类 + OUTDIR
 - **MPA**：SSR + `<form>`、无 endpoint bundle → 门禁 A 后：
 
 ```bash
-python3 recon/spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
+python3 recon/spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"] [--insecure]
 ```
 
 产出 `forms.txt`、`links.txt`、`api_inline.txt`。SPA 若 forms ≈ 0 → 切 Phase 1。
+默认校验 TLS 证书、仅跟随同源跳转；自签名目标或经拦截代理时加 `--insecure`。
 
 ---
 
@@ -299,6 +300,8 @@ coverage 每轮导出：`__API_RECON_LOG__`、`__API_RECON_DETAIL__`、`__API_RE
 cd recon && npm install
 node runtime_harvest.js config.json
 ```
+
+浏览器默认校验 TLS 证书；配置了 `proxy`（拦截代理会重签证书）时自动放宽，自签名目标可在 `config.json` 设 `"insecure": true`（同样作用于 Node 端转发的 API 请求，仅限该请求，不影响进程全局）。
 
 ### 3b — coverage 动态枚举（必做）
 

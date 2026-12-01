@@ -14,6 +14,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
+import { isUsableToken } from "@/lib/token";
+
+const IS_MOCK_BUILD = process.env.NEXT_PUBLIC_MOCK === "1";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -45,7 +48,12 @@ export default function LoginPage() {
   useEffect(() => {
     // 已登录直接进主界面（静态导出下无 middleware 代劳这层跳转）。
     const token = auth.getToken();
-    if (token) {
+    // 만료·위조 토큰은 proxy.ts 가 쿠키만 지우고 /login 으로 보낸다. 여기서 그대로
+    // setToken 후 메인으로 보내면 proxy 가 다시 거절해 무한 리다이렉트가 되므로,
+    // 쓸 수 없는 토큰은 localStorage 에서도 지우고 로그인 폼을 보여준다.
+    if (token && !IS_MOCK_BUILD && !isUsableToken(token)) {
+      auth.clearToken();
+    } else if (token) {
       // localStorage 可能仍有凭据但 cookie 已丢失。先同步，再发起全新请求，
       // 避免服务端守卫或路由缓存把跳转送回仍处于 checking 状态的登录页。
       auth.setToken(token);
